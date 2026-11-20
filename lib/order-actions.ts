@@ -1,6 +1,7 @@
-﻿import type { Order, OrderItem, Receipt, ReceiptStatus, PaymentStatus, Profile, ShipFeeLine } from "@/types";
+﻿import type { ExchangeLine, Order, OrderItem, Receipt, ReceiptStatus, PaymentStatus, Profile, ShipFeeLine } from "@/types";
 import type { State } from "./store";
-import { calcOrder, isFreeOrder, isGiftOrder, sumShipLines, zeroRevenueItems } from "./cost";
+import { calcOrder, isFreeOrder, isGiftOrder, orderStockDelta, sumShipLines, zeroRevenueItems } from "./cost";
+import { adjustInventory } from "./inventory";
 import { recalcBranchForecast } from "./forecast";
 import { nextSequentialCode, newId, todayISO } from "./utils";
 
@@ -13,6 +14,7 @@ export function receiptStatusFor(payment: PaymentStatus): ReceiptStatus | null {
     case "cong_no": return "pending";
     case "tang": return null;                   // hàng tặng → không sinh phiếu thu
     case "bu_hang": return null;                // bù hàng → không tính tiền, không phiếu thu
+    case "doi_hang": return null;               // chỉ đổi hàng → không phiếu thu
     default: return "pending";
   }
 }
@@ -104,6 +106,7 @@ export interface NewOrderInput {
   branchId: string;
   saleId: string;
   items: OrderItem[];
+  exchanges?: ExchangeLine[];
   shipFees: ShipFeeLine[];
   discountSpecial: number;
   discountMonthlyPct: number;
@@ -117,7 +120,10 @@ export interface NewOrderInput {
 export function createOrder(state: State, input: NewOrderInput, actor: Profile): State {
   // Bù hàng: không tính tiền (doanh thu dòng = 0) nhưng vẫn trừ tồn kho như đơn thường.
   // Đơn tặng hoàn thành ngay. Cả hai đều không phát sinh phiếu thu.
-  const paymentStatus: PaymentStatus = input.paymentStatus === "bu_hang" ? "bu_hang"
+  // Đơn chỉ có đổi hàng (không dòng bán nào) → "Đổi hàng", không thu tiền.
+  const exchanges = normalizeExchanges(input.exchanges || []);
+  const paymentStatus: PaymentStatus = input.items.length === 0 && exchanges.length > 0 ? "doi_hang"
+    : input.paymentStatus === "bu_hang" ? "bu_hang"
     : isGiftOrder(input) ? "tang" : input.paymentStatus;
   const items = paymentStatus === "bu_hang" ? zeroRevenueItems(input.items) : input.items;
   const shipFees = normalizeShipLines(input.shipFees);
@@ -133,6 +139,7 @@ export function createOrder(state: State, input: NewOrderInput, actor: Profile):
     branchId: input.branchId,
     saleId: input.saleId,
     items: items.map(i => ({ ...i, id: i.id || newId() })),
+    exchanges: exchanges.length ? exchanges : undefined,
     shipFee,
     shipFees,
     discountSpecial: input.discountSpecial,
@@ -174,12 +181,33 @@ export function createOrder(state: State, input: NewOrderInput, actor: Profile):
   const forecast = recalcBranchForecast(input.branchId, orders);
   const branches = state.branches.map(b => b.id === input.branchId ? { ...b, ...forecast } : b);
 
-  // Trừ tồn kho CL (Hà Nội) — cả hàng tặng (Rule 8 mục 12.8)
-  const clInventory = state.clInventory.map(ci => {
-    const used = input.items.filter(i => i.productId === ci.productId).reduce((s, i) => s + i.quantity, 0);
-    return used ? { ...ci, qtyKg: +(ci.qtyKg - used).toFixed(2) } : ci;
-  });
+  // Tồn kho CL (Hà Nội): trừ hàng bán + tặng (Rule 8 mục 12.8) + hàng đổi đi, cộng lại hàng đổi về
+  let clInventory = state.clInventory;
+  for (const [productId, delta] of Array.from(orderStockDelta(order).entries())) {
+    clInventory = adjustInventory(clInventory, productId, delta);
+  }
 
   return { ...state, orders, receipts, branches, clInventory };
+}
+
+// Huỷ đơn → hoàn tác biến động kho lúc tạo (trả lại hàng bán/tặng/đổi đi, trừ lại hàng đổi về)
+export function revertOrderStock(clInventory: State["clInventory"], order: Order): State["clInventory"] {
+  let next = clInventory;
+  for (const [productId, delta] of Array.from(orderStockDelta(order).entries())) {
+    next = adjustInventory(next, productId, -delta);
+  }
+  return next;
+}
+
+// Làm tròn, bỏ dòng đổi hàng trống
+export function normalizeExchanges(lines: ExchangeLine[]): ExchangeLine[] {
+  return lines
+    .map(line => ({
+      id: line.id || newId(),
+      productId: line.productId,
+      qtyOut: Math.max(0, +(Number(line.qtyOut) || 0).toFixed(2)),
+      qtyIn: Math.max(0, +(Number(line.qtyIn) || 0).toFixed(2)),
+    }))
+    .filter(line => line.productId && (line.qtyOut > 0 || line.qtyIn > 0));
 }
 

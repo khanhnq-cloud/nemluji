@@ -9,10 +9,10 @@ import { useStore } from "@/lib/store";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import {
-  calcOrder, calcOrderItem, companyPaidShipOf, effectivePaymentStatus, isFreeOrder, isGiftOrder,
-  shipLinesOf, sumShipLines, zeroRevenueItems,
+  calcOrder, calcOrderItem, companyPaidShipOf, effectivePaymentStatus, exchangeInQtyOf, exchangeOutQtyOf,
+  isFreeOrder, isGiftOrder, orderStockDelta, shipLinesOf, sumShipLines, zeroRevenueItems,
 } from "@/lib/cost";
-import { createOrder, updateOrderPaymentStatus, updateOrderShipFee } from "@/lib/order-actions";
+import { createOrder, revertOrderStock, updateOrderPaymentStatus, updateOrderShipFee } from "@/lib/order-actions";
 import { adjustInventory, invQty, totalQty } from "@/lib/inventory";
 import { recalcBranchForecast } from "@/lib/forecast";
 import { confirmNewCustomer } from "@/lib/customers";
@@ -24,7 +24,7 @@ import { Plus, Trash2, X, Gift, Eye, Download, Warehouse, UserPlus, Filter, Hand
 import MckModal from "@/components/MckModal";
 import ExpenseModal from "@/components/ExpenseModal";
 import { summarizeFinanceDay } from "@/lib/finance";
-import type { Customer, CustomerBranch, CustomerGroup, Order, OrderItem, PaymentStatus, ShipFeeLine } from "@/types";
+import type { Customer, CustomerBranch, CustomerGroup, ExchangeLine, Order, OrderItem, PaymentStatus, ShipFeeLine } from "@/types";
 
 // Trạng thái đổi được sau khi tạo đơn (bù hàng chỉ chọn lúc tạo vì đổi doanh thu của đơn)
 const ORDER_PAYMENT_STATUSES: PaymentStatus[] = ["cash_done", "da_ck", "chua_ck", "cong_no"];
@@ -106,14 +106,16 @@ export default function OrdersPage() {
   };
   type Form = {
     orderDate: string; customerId: string; saleId: string;
-    items: OrderItem[]; shipFees: ShipFeeLine[]; quantityDiscountPct: number;
+    items: OrderItem[]; exchanges: ExchangeLine[]; shipFees: ShipFeeLine[]; quantityDiscountPct: number;
     paymentStatus: PaymentStatus; note?: string;
   };
+  const newExchange = (): ExchangeLine => ({ id: newId(), productId: state.products.find(p => p.isActive)?.id || state.products[0]?.id || "", qtyOut: 0, qtyIn: 0 });
   const blank = (): Form => ({
     orderDate: todayISO(),
     customerId: "",
     saleId: isSale ? user!.id : "",
     items: [newItem()],
+    exchanges: [],
     shipFees: blankShipLines(),
     quantityDiscountPct: 0,
     paymentStatus: "chua_ck",
@@ -310,35 +312,42 @@ export default function OrdersPage() {
   }));
   const addItem = () => setForm(f => ({ ...f, items: [...f.items, newItem()] }));
   const removeItem = (id: string) => setForm(f => ({ ...f, items: f.items.filter(i => i.id !== id) }));
+  const setExchange = (id: string, patch: Partial<ExchangeLine>) => setForm(f => ({
+    ...f,
+    exchanges: f.exchanges.map(line => (line.id === id ? { ...line, ...patch } : line)),
+  }));
+  const addExchange = () => setForm(f => ({ ...f, exchanges: [...f.exchanges, newExchange()] }));
+  const removeExchange = (id: string) => setForm(f => ({ ...f, exchanges: f.exchanges.filter(line => line.id !== id) }));
 
   const submit = () => {
     if (!form.customerId) { alert("Chọn khách hàng"); return; }
     if (!form.saleId) { alert("Chọn sale phụ trách"); return; }
-    if (form.items.length === 0) { alert("Đơn phải có ít nhất 1 dòng hàng"); return; }
+    if (form.exchanges.some(line => line.qtyOut < 0 || line.qtyIn < 0)) { alert("Số lượng đổi hàng không được âm"); return; }
+    const exchanges = form.exchanges.filter(line => line.qtyOut > 0 || line.qtyIn > 0);
+    if (form.items.length === 0 && exchanges.length === 0) { alert("Đơn phải có ít nhất 1 dòng hàng hoặc 1 dòng đổi hàng"); return; }
     if (form.items.some(i => i.quantity <= 0)) { alert("Số lượng phải > 0"); return; }
     if (form.quantityDiscountPct < 0 || form.quantityDiscountPct > 100) { alert("Chiết khấu số lượng phải từ 0% đến 100%"); return; }
     if (form.orderDate > todayISO()) { alert("Ngày đơn không được ở tương lai"); return; }
     // Chi nhánh tự gán = chi nhánh đầu của khách (dữ liệu đi từ /customers)
     const branch = state.branches.find(b => b.customerId === form.customerId);
     if (!branch) { alert("Khách chưa có chi nhánh. Vào /customers thêm chi nhánh trước."); return; }
-    // Không bán vượt tồn Kho Cát Linh (tính cả hàng tặng) — tránh tồn âm
-    const needByProduct = new Map<string, number>();
-    for (const it of form.items) needByProduct.set(it.productId, (needByProduct.get(it.productId) || 0) + it.quantity);
-    for (const [productId, need] of Array.from(needByProduct.entries())) {
+    // Không xuất vượt tồn Kho Cát Linh (bán + tặng + đổi đi, trừ hàng đổi về nhận lại cùng lúc) — tránh tồn âm
+    for (const [productId, delta] of Array.from(orderStockDelta({ items: form.items, exchanges }).entries())) {
       const avail = invQty(state.clInventory, productId);
-      if (need > avail + 1e-9) {
+      if (avail + delta < -1e-9) {
         const name = state.products.find(p => p.id === productId)?.name || productId;
-        alert(`Tồn Kho Cát Linh không đủ: ${name} còn ${avail} kg, đơn cần ${need} kg.`);
+        alert(`Tồn Kho Cát Linh không đủ: ${name} còn ${avail} kg, đơn cần xuất thêm ${formatNumber(-delta, 2)} kg.`);
         return;
       }
     }
     if (form.shipFees.some(line => !Number.isFinite(Number(line.amount)))) { alert("Phí ship không hợp lệ"); return; }
-    if (calc.cost > calc.revenueNet && !isFreeOrder(form)) {
+    if (calc.cost > calc.revenueNet && form.items.length > 0 && !isFreeOrder(form)) {
       if (!confirm("⚠️ Cost > Net Revenue (đơn lỗ). Vẫn lưu?")) return;
     }
     const pct = state.profiles.find(p => p.id === form.saleId)?.commissionPct ?? state.settings.defaultCommissionPct;
     update(s => createOrder(s, {
       ...form,
+      exchanges,
       branchId: branch.id,
       discountSpecial: 0,
       discountMonthlyPct: form.quantityDiscountPct,
@@ -363,9 +372,8 @@ export default function OrdersPage() {
       if (!order || order.status === "cancelled") return s;
       if (!isFreeOrder(order) && s.receipts.some(r => r.orderId === id && r.status === "approved")) return s;
       const orders = s.orders.map(o => o.id === id ? { ...o, status: "cancelled" as const, cancelReason: reason } : o);
-      // Trả hàng về kho Cát Linh (lúc tạo đơn đã trừ cả hàng tặng)
-      let clInventory = s.clInventory;
-      for (const it of order.items) clInventory = adjustInventory(clInventory, it.productId, it.quantity);
+      // Hoàn tác kho Cát Linh: trả lại hàng bán/tặng/đổi đi, trừ lại hàng đổi về
+      const clInventory = revertOrderStock(s.clInventory, order);
       // Dự báo chi nhánh tính lại không có đơn đã huỷ
       const forecast = recalcBranchForecast(order.branchId, orders);
       const branches = s.branches.map(b => b.id === order.branchId
@@ -384,7 +392,7 @@ export default function OrdersPage() {
   // Xuất Excel (CSV UTF-8 BOM, mở được bằng Excel) — đủ cột gồm net/cost/profit
   const exportExcel = () => {
     // Net Revenue / Cost / Profit chỉ xuất khi là admin
-    const headers = ["Mã đơn", "Ngày", "Giờ tạo", "Khách", "Sale", "SL", "SL tặng", "Revenue", "Ship", "Ship cty thanh toán",
+    const headers = ["Mã đơn", "Ngày", "Giờ tạo", "Khách", "Sale", "SL", "SL tặng", "SL đổi đi", "SL đổi về", "Revenue", "Ship", "Ship cty thanh toán",
       ...(showFin ? ["Net Revenue", "Cost", "Hoa hồng", "Profit"] : []),
       "Thanh toán", "Trạng thái"];
     const esc = (v: any) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
@@ -394,7 +402,7 @@ export default function OrdersPage() {
       const sl = state.profiles.find(x => x.id === o.saleId);
       lines.push([
         o.orderCode, formatDate(o.orderDate), formatTime(o.createdAt), c?.fullName, sl?.fullName,
-        soldQtyOf(o), giftQtyOf(o), o.revenue, o.shipFee, companyPaidShipOf(o),
+        soldQtyOf(o), giftQtyOf(o), exchangeOutQtyOf(o), exchangeInQtyOf(o), o.revenue, o.shipFee, companyPaidShipOf(o),
         ...(showFin ? [o.revenueNet, o.cost, o.saleCommission, o.profitNet] : []),
         PAYMENT_STATUS_LABEL[effectivePaymentStatus(o)], o.status === "active" ? "Hoạt động" : "Đã huỷ",
       ].map(esc).join(","));
@@ -458,7 +466,7 @@ export default function OrdersPage() {
         </select>
         <select className="input w-40" value={fPay} onChange={e => setFPay(e.target.value)}>
           <option value="">Tất cả TT</option>
-          {[...CREATE_PAYMENT_STATUSES, "tang" as const].map(status => <option key={status} value={status}>{PAYMENT_STATUS_LABEL[status]}</option>)}
+          {[...CREATE_PAYMENT_STATUSES, "tang" as const, "doi_hang" as const].map(status => <option key={status} value={status}>{PAYMENT_STATUS_LABEL[status]}</option>)}
         </select>
       </div>
 
@@ -489,7 +497,14 @@ export default function OrdersPage() {
                   <td className="font-medium text-brand-700">{o.orderCode}</td>
                   <td>{c?.fullName}</td>
                   <td>{s?.fullName}</td>
-                  <td className="text-right">{formatNumber(soldQtyOf(o), 1)}</td>
+                  <td className="text-right">
+                    <div>{formatNumber(soldQtyOf(o), 1)}</div>
+                    {!!o.exchanges?.length && (
+                      <div className="text-xs text-blue-700 whitespace-nowrap" title="Hàng đổi đi / hàng đổi về">
+                        đổi −{formatNumber(exchangeOutQtyOf(o), 1)} / +{formatNumber(exchangeInQtyOf(o), 1)}
+                      </div>
+                    )}
+                  </td>
                   <td className="text-right">{formatNumber(giftQtyOf(o), 1)}</td>
                   <td className="text-right">{formatMoney(o.revenue)}</td>
                   <td className="text-right" onClick={event => event.stopPropagation()}>
@@ -723,6 +738,47 @@ export default function OrdersPage() {
             {showFin && <div className="text-xs text-gray-500 mt-1">Hàng tặng: doanh thu = 0, vẫn cộng cost theo giá vốn (fix_cost).</div>}
           </div>
 
+          {/* Section: Đổi hàng — không tính tiền, chỉ biến động kho */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <div className="text-sm font-semibold text-gray-700">Đổi hàng <span className="font-normal text-gray-400">(không tính tiền)</span></div>
+              <button className="btn-secondary btn-sm" onClick={addExchange}><Plus className="h-3.5 w-3.5" /> Thêm dòng đổi hàng</button>
+            </div>
+            {form.exchanges.length > 0 ? (
+              <div className="overflow-x-auto border border-gray-200 rounded-md">
+                <table className="table-base">
+                  <thead><tr>
+                    <th>Sản phẩm</th>
+                    <th className="text-right">Tồn Cát Linh</th>
+                    <th className="w-36">Hàng đổi đi <span className="font-normal text-gray-400">(− kho)</span></th>
+                    <th className="w-36">Hàng đổi về <span className="font-normal text-gray-400">(+ kho)</span></th>
+                    <th></th>
+                  </tr></thead>
+                  <tbody>
+                    {form.exchanges.map(line => (
+                      <tr key={line.id}>
+                        <td>
+                          <select className="input" value={line.productId} onChange={e => setExchange(line.id, { productId: e.target.value })}>
+                            {state.products.map(p => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}
+                          </select>
+                        </td>
+                        <td className="text-right whitespace-nowrap font-medium text-blue-700">{formatKg(invQty(state.clInventory, line.productId))}</td>
+                        <td><input type="number" min="0" step="0.1" className="input min-w-24" placeholder="0" value={numValue(line.qtyOut)} onChange={e => setExchange(line.id, { qtyOut: Number(e.target.value || 0) })} aria-label="Hàng đổi đi" /></td>
+                        <td><input type="number" min="0" step="0.1" className="input min-w-24" placeholder="0" value={numValue(line.qtyIn)} onChange={e => setExchange(line.id, { qtyIn: Number(e.target.value || 0) })} aria-label="Hàng đổi về" /></td>
+                        <td><button className="btn-ghost btn-sm text-red-600" onClick={() => removeExchange(line.id)}><Trash2 className="h-3.5 w-3.5" /></button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="text-xs text-gray-500">Hàng đổi đi: số lượng giao đổi cho khách, trừ Kho Cát Linh. Hàng đổi về: số lượng khách trả lại, cộng lại vào Kho Cát Linh.</div>
+            )}
+            {form.items.length === 0 && form.exchanges.length > 0 && (
+              <div className="text-xs text-blue-700 mt-1">Đơn không có dòng bán → lưu thành đơn "Đổi hàng", không có phiếu thu.</div>
+            )}
+          </div>
+
           {/* Section: Chiết khấu + phí ship + thanh toán */}
           <div>
             <div className="text-sm font-semibold mb-2 text-gray-700">3. Chiết khấu, phí ship & thanh toán</div>
@@ -913,6 +969,28 @@ function OrderDetailModal({ order, onClose }: { order: Order | null; onClose: ()
             <div className="text-xs text-gray-400 pt-1">Net Revenue / Cost / Profit chỉ Admin xem được.</div>
           )}
         </div>
+        {!!order.exchanges?.length && (
+          <div>
+            <div className="text-sm font-semibold mb-2">Đổi hàng (không tính tiền)</div>
+            <div className="overflow-x-auto border border-gray-200 rounded-md">
+              <table className="table-base">
+                <thead><tr><th>Sản phẩm</th><th className="text-right">Hàng đổi đi (− kho)</th><th className="text-right">Hàng đổi về (+ kho)</th></tr></thead>
+                <tbody>
+                  {order.exchanges.map(line => {
+                    const p = state.products.find(x => x.id === line.productId);
+                    return (
+                      <tr key={line.id}>
+                        <td>{p?.name || "—"} <span className="text-xs text-gray-400">({p?.unit})</span></td>
+                        <td className="text-right">{formatNumber(line.qtyOut, 1)}</td>
+                        <td className="text-right">{formatNumber(line.qtyIn, 1)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
         {order.note && <div className="text-sm"><span className="text-gray-500">Ghi chú:</span> {order.note}</div>}
       </div>
     </Modal>

@@ -130,6 +130,7 @@ export const PAYMENT_STATUS_LABEL: Record<string, string> = {
   cong_no: "Công nợ",
   tang: "Hoàn thành (tặng)",
   bu_hang: "Bù hàng",
+  doi_hang: "Đổi hàng",
 };
 
 export const RECEIPT_STATUS_LABEL: Record<string, string> = {

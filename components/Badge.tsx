@@ -10,6 +10,7 @@ export function PaymentBadge({ status }: { status: string }) {
     cong_no: "badge-red",
     tang: "badge-green",
     bu_hang: "badge-purple",
+    doi_hang: "badge-blue",
   };
   return <span className={map[status] || "badge-gray"}>{PAYMENT_STATUS_LABEL[status] || status}</span>;
 }

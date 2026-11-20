@@ -85,7 +85,17 @@ export interface ProductQty { productId: string; qtyKg: number; }
 export interface MaterialQty { materialId: string; qty: number; }
 
 // bu_hang: đơn bù hàng cho khách — không tính tiền (doanh thu 0, không phiếu thu / công nợ), vẫn trừ tồn kho
-export type PaymentStatus = "cash_done" | "da_ck" | "chua_ck" | "cong_no" | "tang" | "bu_hang";
+// doi_hang: đơn chỉ có đổi hàng (không bán dòng nào) — tự gán, không thu tiền
+export type PaymentStatus = "cash_done" | "da_ck" | "chua_ck" | "cong_no" | "tang" | "bu_hang" | "doi_hang";
+
+// Đổi hàng với khách tại đơn: đổi đi = giao thêm cho khách (trừ Kho Cát Linh),
+// đổi về = khách trả lại (cộng lại Kho Cát Linh). Không tính tiền.
+export interface ExchangeLine {
+  id: string;
+  productId: string;
+  qtyOut: number; // hàng đổi đi
+  qtyIn: number;  // hàng đổi về
+}
 
 // 1 dòng phí ship của đơn (vd ship Grab + cước xe riêng)
 export interface ShipFeeLine {
@@ -112,6 +122,7 @@ export interface Order {
   branchId: string;
   saleId: string;
   items: OrderItem[];
+  exchanges?: ExchangeLine[]; // hàng đổi đi / đổi về kèm đơn
   shipFee: number; // có thể âm — luôn = tổng shipFees (nếu có)
   shipFees?: ShipFeeLine[]; // chi tiết tối đa 2 dòng ship; đơn cũ không có → coi như 1 dòng = shipFee
   discountSpecial: number; // VNĐ
