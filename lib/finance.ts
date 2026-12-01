@@ -25,7 +25,7 @@ export function summarizeFinanceRange(
   const approvedReceipts = receipts.filter(receipt =>
     receipt.status === "approved" && inRange(receiptEffectiveDate(receipt), range)
   );
-  const rangeExpenses = expenses.filter(expense => inRange(expense.date, range));
+  const rangeExpenses = expenses.filter(expense => expense.status !== "cancelled" && inRange(expense.date, range));
 
   const actualRevenue = approvedReceipts.reduce((sum, receipt) => sum + Number(receipt.amount || 0), 0);
   // Phí ship dương = tiền phải trả cho vận chuyển (âm = cty được bù) → tính phần dương vào chi phí

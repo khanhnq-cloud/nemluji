@@ -7,7 +7,7 @@ import { useStore } from "@/lib/store";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { adjustInventory, invQty } from "@/lib/inventory";
-import { formatDate, formatKg, formatMoney, nextSequentialCode, newId, todayISO } from "@/lib/utils";
+import { formatDate, formatKg, formatMoney, nextSequentialCode, newId, newestFirst, todayISO } from "@/lib/utils";
 import { Plus, RotateCcw, Send } from "lucide-react";
 import type { RecoveryLog, DestructionLog, Expense, StockTransfer } from "@/types";
 
@@ -107,7 +107,7 @@ export default function RecoveryPage() {
     setDf({ logDate: todayISO(), productId: state.products[0]?.id || "", warehouse: "factory", qtyKg: 0, reason: "" });
   };
 
-  const totalDestroyExpense = state.expenses.filter(e => e.type === "destruction").reduce((s, e) => s + e.amount, 0);
+  const totalDestroyExpense = state.expenses.filter(e => e.type === "destruction" && e.status !== "cancelled").reduce((s, e) => s + e.amount, 0);
   const recoverStockTotal = state.recoverInventory.reduce((s, r) => s + r.qtyKg, 0);
   const returnedThisMonth = state.transfers.filter(t => t.direction === "recover_to_cl" && t.transferDate.startsWith(todayISO().slice(0, 7))).reduce((s, t) => s + t.qtyKg, 0);
   const recoverRows = state.recoverInventory.filter(r => r.qtyKg > 0.001);
@@ -140,7 +140,7 @@ export default function RecoveryPage() {
             <table className="table-base">
               <thead><tr><th>Mã phiếu</th><th>Sản phẩm</th><th className="text-right">SL (kg)</th><th>Ngày chuyển sang</th><th></th></tr></thead>
               <tbody>
-                {mckToRecover.map(t => (
+                {newestFirst(mckToRecover, t => t.transferDate, t => t.transferCode).map(t => (
                   <tr key={t.id}>
                     <td className="font-medium">{t.transferCode}</td>
                     <td>{prodName(t.productId)}</td>
@@ -182,7 +182,7 @@ export default function RecoveryPage() {
             <table className="table-base">
               <thead><tr><th>Ngày</th><th>Sản phẩm</th><th className="text-right">SL (kg)</th><th>Ngày chuyển sang</th><th>Người ghi</th></tr></thead>
               <tbody>
-                {state.recoveryLogs.map(l => (
+                {newestFirst(state.recoveryLogs, l => l.logDate).map(l => (
                   <tr key={l.id}>
                     <td>{formatDate(l.logDate)}</td>
                     <td>{prodName(l.productId)}</td>
@@ -226,7 +226,7 @@ export default function RecoveryPage() {
             <table className="table-base">
               <thead><tr><th>Ngày</th><th>Kho</th><th>Sản phẩm</th><th className="text-right">SL (kg)</th>{showFin && <th className="text-right">Fix cost</th>}{showExpense && <th className="text-right">Phiếu chi</th>}<th>Lý do</th></tr></thead>
               <tbody>
-                {state.destructionLogs.map(l => {
+                {newestFirst(state.destructionLogs, l => l.logDate).map(l => {
                   const exp = state.expenses.find(e => e.id === l.expenseId);
                   return (
                     <tr key={l.id}>

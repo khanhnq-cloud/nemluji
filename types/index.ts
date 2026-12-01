@@ -289,6 +289,8 @@ export interface ProductionDay {
   status: "open" | "closed";
   closedBy?: string;
   closedAt?: string;
+  editedBy?: string; // lần sửa số lượng gần nhất
+  editedAt?: string;
   note?: string;
 
   // --- Sổ Xưởng: chi tiết theo loại thành phẩm ---
@@ -361,6 +363,8 @@ export interface Expense {
   refId?: string; // id chứng từ gốc (vd destruction log)
   createdBy?: string;
   createdAt?: string;
+  status?: "active" | "cancelled"; // không có = active (dữ liệu cũ). Huỷ giữ lại chứng từ, không xoá
+  cancelReason?: string;
 }
 
 // Phiếu nhập hàng mua ngoài vào Kho Cát Linh (vd Ram giòn) — theo dõi chi phí nhập
@@ -398,6 +402,7 @@ export interface StockTransfer {
   shipFee?: number;              // phí ship (chuyển MCK về xưởng) → sinh phiếu chi
   expenseId?: string;           // phiếu chi phí ship
   mckLogId?: string;            // nguồn hàng MCK
+  productionDayId?: string;     // ngày sản xuất sinh ra phiếu (factory_to_cl)
 }
 
 // --- MCK: hàng mất chân không tại Kho Cát Linh ---

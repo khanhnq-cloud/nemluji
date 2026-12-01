@@ -47,7 +47,7 @@ export default function ReceiptsPage() {
     const valueOf = (receipt: typeof state.receipts[number]): string | number => {
       switch (sortColumn) {
         case "code": return receipt.receiptCode;
-        case "date": return receipt.receiptDate || "";
+        case "date": return `${receipt.receiptDate || ""} ${receipt.receiptCode}`; // cùng ngày: phiếu tạo sau lên trước
         case "customer": return state.customers.find(customer => customer.id === receipt.customerId)?.fullName || "";
         case "order": return state.orders.find(order => order.id === receipt.orderId)?.orderCode || "";
         case "paymentMethod": return receipt.paymentMethod;

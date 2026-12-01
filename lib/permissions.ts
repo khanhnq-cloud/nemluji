@@ -33,7 +33,8 @@ export type Action =
   | "manage_settings"
   | "manage_users"
   | "manage_stock_purchase" // nhập hàng mua ngoài vào Kho Cát Linh
-  | "adjust_inventory"; // chỉnh tay tồn kho thành phẩm (Xưởng / Cát Linh) — CHỈ admin
+  | "adjust_inventory" // chỉnh tay tồn kho thành phẩm (Xưởng / Cát Linh) — CHỈ admin
+  | "edit_production_day"; // sửa / xoá ngày sản xuất đã chốt — CHỈ admin
 
 const ADMIN_ACTIONS: Action[] = [
   "view_dashboard",
@@ -46,7 +47,7 @@ const ADMIN_ACTIONS: Action[] = [
   "view_warehouse_hn",
   "view_payroll", "manage_payroll", "approve_payroll", "view_payroll_self",
   "view_reports", "view_financials", "manage_settings", "manage_users",
-  "adjust_inventory", "manage_stock_purchase",
+  "adjust_inventory", "manage_stock_purchase", "edit_production_day",
 ];
 
 // Bảng lương: nhân viên (sale, Kho Cát Linh, xưởng) KHÔNG xem được — kể cả phiếu lương của chính mình.

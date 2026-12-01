@@ -10,8 +10,9 @@ import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { computeUsages, computeBatchResult, batchesRemaining, effectiveMaterialCostPerBatch2 } from "@/lib/production";
 import { adjustInventory, invQty, totalQty } from "@/lib/inventory";
-import { formatDate, formatMoney, formatKg, formatNumber, formatPct, nextSequentialCode, newId, todayISO } from "@/lib/utils";
-import { Plus, Eye, Lock, AlertTriangle } from "lucide-react";
+import { formatDate, formatMoney, formatKg, formatNumber, formatPct, nextSequentialCode, newId, newestFirst, todayISO } from "@/lib/utils";
+import { checkProductionDayEdit, deleteProductionDay, effectiveTransfersOut, updateProductionDay } from "@/lib/production-actions";
+import { Plus, Eye, Lock, AlertTriangle, Pencil, Trash2 } from "lucide-react";
 import type { ProductionDay, StockTransfer, ProductQty, MaterialQty, Expense } from "@/types";
 
 export default function ProductionDaysPage() {
@@ -19,8 +20,11 @@ export default function ProductionDaysPage() {
   const { user } = useAuth();
   const showFin = can(user?.role, "view_financials");
   const canManage = can(user?.role, "manage_production");
+  const canEditDay = can(user?.role, "edit_production_day");
   const [open, setOpen] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [editId, setEditId] = useState<string | null>(null); // đang sửa ngày SX nào (null = tạo mới)
+  const editDay = editId ? state.productionDays.find(d => d.id === editId) : undefined;
 
   const { standardOutputPerBatch2 } = state.settings;
   // Nhập tay ở Cài đặt, hoặc tự tính từ định mức × đơn giá NVL
@@ -51,9 +55,11 @@ export default function ProductionDaysPage() {
   });
   const [form, setForm] = useState<Form>(blank());
 
+  // Sửa ngày cũ: dùng định mức đã chụp lúc chốt
+  const formRecipes = editDay?.recipeSnapshot?.length ? editDay.recipeSnapshot : state.recipes;
   const usages = useMemo(
-    () => computeUsages(form.batch1Count, form.batch2Count, state.recipes, state.materials),
-    [form.batch1Count, form.batch2Count, state.recipes, state.materials],
+    () => computeUsages(form.batch1Count, form.batch2Count, formRecipes, state.materials),
+    [form.batch1Count, form.batch2Count, formRecipes, state.materials],
   );
   const outputTotal = useMemo(() => outputProducts.reduce((s, p) => s + (form.outputs[p.id] || 0), 0), [outputProducts, form.outputs]);
   const transferTotal = useMemo(() => outputProducts.reduce((s, p) => s + (form.transfersOut[p.id] || 0), 0), [outputProducts, form.transfersOut]);
@@ -63,15 +69,67 @@ export default function ProductionDaysPage() {
   );
   const remaining = useMemo(() => batchesRemaining(state.materials, state.recipes), [state.materials, state.recipes]);
 
-  const previewRows = useMemo(() => usages.map(u => {
-    const mat = state.materials.find(m => m.id === u.materialId)!;
-    return { mat, before: mat.qty, deduct: u.usedQty, after: +(mat.qty - u.usedQty).toFixed(2) };
-  }), [usages, state.materials]);
+  // Khi sửa: chỉ trừ thêm / hoàn lại phần chênh so với lần chốt trước
+  const previewRows = useMemo(() => {
+    const ids = Array.from(new Set([...usages.map(u => u.materialId), ...(editDay?.usages || []).map(u => u.materialId)]));
+    return ids.flatMap(id => {
+      const mat = state.materials.find(m => m.id === id);
+      if (!mat) return [];
+      const used = usages.find(u => u.materialId === id)?.usedQty || 0;
+      const prev = editDay?.usages.find(u => u.materialId === id)?.usedQty || 0;
+      const deduct = +(used - prev).toFixed(3);
+      return [{ mat, before: mat.qty, deduct, after: +(mat.qty - deduct).toFixed(2) }];
+    });
+  }, [usages, state.materials, editDay]);
   const hasNegative = previewRows.some(r => r.after < 0);
+
+  const sortedDays = useMemo(
+    () => newestFirst(state.productionDays, d => d.productionDate, d => d.productionCode),
+    [state.productionDays],
+  );
 
   const factoryStock = useMemo(() => totalQty(state.factoryInventory), [state.factoryInventory]);
 
+  const openCreate = () => { setEditId(null); setForm(blank()); setShowPreview(false); setOpen(true); };
+
+  const openEdit = (d: ProductionDay) => {
+    const toRec = (arr?: ProductQty[]) => Object.fromEntries((arr || []).map(x => [x.productId, x.qtyKg]));
+    const extra = state.expenses
+      .filter(e => e.refId === d.id && e.type === "factory_extra" && e.status !== "cancelled")
+      .reduce((s, e) => s + e.amount, 0);
+    setEditId(d.id);
+    setForm({
+      productionDate: d.productionDate, batch1Count: d.batch1Count, batch2Count: d.batch2Count,
+      outputs: toRec(d.outputs), transfersOut: effectiveTransfersOut(state, d),
+      extraCostFactory: extra, note: d.note,
+    });
+    setShowPreview(false);
+    setOpen(true);
+  };
+
+  const saveEdit = () => {
+    if (!editDay || !user) return;
+    const input = {
+      batch1Count: form.batch1Count, batch2Count: form.batch2Count,
+      outputs: form.outputs, transfersOut: form.transfersOut,
+      extraCostFactory: form.extraCostFactory, note: form.note,
+    };
+    const err = checkProductionDayEdit(state, editDay.id, input, user);
+    if (err) { alert(err); return; }
+    update(s => updateProductionDay(s, editDay.id, input, user));
+    setOpen(false); setShowPreview(false); setEditId(null); setForm(blank());
+  };
+
+  const removeDay = (d: ProductionDay) => {
+    if (!user) return;
+    const err = checkProductionDayEdit(state, d.id, null, user);
+    if (err) { alert(`Không xoá được ${d.productionCode}: ${err}`); return; }
+    if (!confirm(`Xoá ngày sản xuất ${d.productionCode} (${formatDate(d.productionDate)})?\n\nHệ thống sẽ hoàn lại NVL, trừ thành phẩm khỏi Kho Xưởng, huỷ phiếu chuyển về Cát Linh và phiếu chi lặt vặt của ngày này.`)) return;
+    update(s => deleteProductionDay(s, d.id, user));
+  };
+
   const closeDay = () => {
+    if (editId) { saveEdit(); return; }
     if (form.batch1Count <= 0 && form.batch2Count <= 0) { alert("Nhập số mẻ"); return; }
     if (outputTotal <= 0) { alert("Nhập kg thành phẩm (Ra thành phẩm)"); return; }
     if (state.productionDays.some(d => d.productionDate === form.productionDate)) { alert("Ngày sản xuất này đã tồn tại"); return; }
@@ -115,18 +173,19 @@ export default function ProductionDaysPage() {
       const factoryStockEnd: ProductQty[] = outputProducts.map(p => ({ productId: p.id, qtyKg: invQty(factoryInventory, p.id) }));
 
       // 3) phiếu chuyển kho (mỗi loại 1 phiếu, chờ Kho Cát Linh xác nhận)
+      const dayId = newId();
       let transfers = s.transfers;
       for (const t of transfersOut) {
         const tr: StockTransfer = {
           id: newId(), transferCode: nextSequentialCode("TR", transfers.map(x => x.transferCode)),
           transferDate: form.productionDate, productId: t.productId, qtyKg: t.qtyKg,
-          status: "pending", direction: "factory_to_cl",
+          status: "pending", direction: "factory_to_cl", productionDayId: dayId,
         };
         transfers = [tr, ...transfers];
       }
 
       const day: ProductionDay = {
-        id: newId(), productionCode: nextSequentialCode("PSX", s.productionDays.map(d => d.productionCode)), productionDate: form.productionDate,
+        id: dayId, productionCode: nextSequentialCode("PSX", s.productionDays.map(d => d.productionCode)), productionDate: form.productionDate,
         batch1Count: form.batch1Count, batch2Count: form.batch2Count,
         outputKg: +outputTotal.toFixed(2), transferToClKg: +transferTotal.toFixed(2), factoryStockKgEnd: totalQty(factoryInventory),
         lossKg: result.lossKg, lossPct: result.lossPct, costPerKg: result.costPerKg,
@@ -167,7 +226,7 @@ export default function ProductionDaysPage() {
       <PageHeader
         title="Sổ Xưởng"
         subtitle="Tồn đầu/cuối NVL • Ra thành phẩm tách loại • Tổng Kho Xưởng nối ngày (theo sổ Kiểm Kho)"
-        actions={canManage && <button className="btn-primary" onClick={() => { setForm(blank()); setShowPreview(false); setOpen(true); }}><Plus className="h-4 w-4" /> Tạo ngày sản xuất</button>}
+        actions={canManage && <button className="btn-primary" onClick={openCreate}><Plus className="h-4 w-4" /> Tạo ngày sản xuất</button>}
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -188,6 +247,7 @@ export default function ProductionDaysPage() {
               <th rowSpan={2} className="text-right align-bottom">Mẻ 2</th>
               {outputProducts.map(p => <th key={p.id} colSpan={3} className="text-center border-l">{p.name}</th>)}
               <th rowSpan={2} className="text-right align-bottom border-l">Tổng kho xưởng</th>
+              {canEditDay && <th rowSpan={2} className="align-bottom"></th>}
             </tr>
             <tr>
               {outputProducts.map(p => (
@@ -200,7 +260,7 @@ export default function ProductionDaysPage() {
             </tr>
           </thead>
           <tbody>
-            {state.productionDays.map(d => (
+            {sortedDays.map(d => (
               <tr key={d.id}>
                 <td className="whitespace-nowrap">{formatDate(d.productionDate)}<div className="text-xs text-gray-400">{d.productionCode}</div></td>
                 <td className="text-right">{d.batch1Count}</td>
@@ -213,6 +273,12 @@ export default function ProductionDaysPage() {
                   </React.Fragment>
                 ))}
                 <td className="text-right font-semibold border-l">{formatKg(d.factoryStockKgEnd)}</td>
+                {canEditDay && (
+                  <td className="whitespace-nowrap text-right">
+                    <button className="p-1 text-gray-500 hover:text-blue-600" title="Sửa số lượng" onClick={() => openEdit(d)}><Pencil className="h-4 w-4" /></button>
+                    <button className="p-1 text-gray-500 hover:text-red-600" title="Xoá ngày sản xuất" onClick={() => removeDay(d)}><Trash2 className="h-4 w-4" /></button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -234,7 +300,7 @@ export default function ProductionDaysPage() {
             </tr>
           </thead>
           <tbody>
-            {state.productionDays.map(d => (
+            {sortedDays.map(d => (
               <React.Fragment key={d.id}>
                 <tr>
                   <td rowSpan={2} className="sticky left-0 bg-white z-10 align-top whitespace-nowrap font-medium">{formatDate(d.productionDate)}</td>
@@ -254,16 +320,16 @@ export default function ProductionDaysPage() {
         {state.productionDays.length === 0 && <EmptyState />}
       </div>
 
-      <Modal open={open} onClose={() => setOpen(false)} title="Tạo ngày sản xuất" size="xl" footer={
+      <Modal open={open} onClose={() => setOpen(false)} title={editDay ? `Sửa ngày sản xuất ${editDay.productionCode}` : "Tạo ngày sản xuất"} size="xl" footer={
         <>
           <button className="btn-secondary" onClick={() => setOpen(false)}>Huỷ</button>
           <button className="btn-secondary" onClick={() => setShowPreview(true)}><Eye className="h-4 w-4" /> Xem trước trừ NVL</button>
-          <button className="btn-primary" onClick={closeDay}><Lock className="h-4 w-4" /> Chốt ngày</button>
+          <button className="btn-primary" onClick={closeDay}><Lock className="h-4 w-4" /> {editDay ? "Lưu thay đổi" : "Chốt ngày"}</button>
         </>
       }>
         <div className="space-y-4">
           <div className="grid sm:grid-cols-3 gap-3">
-            <div><label className="label">Ngày sản xuất *</label><input type="date" className="input" value={form.productionDate} max={todayISO()} onChange={e => setForm(f => ({ ...f, productionDate: e.target.value }))} /></div>
+            <div><label className="label">Ngày sản xuất *</label><input type="date" className="input" value={form.productionDate} max={todayISO()} disabled={!!editDay} onChange={e => setForm(f => ({ ...f, productionDate: e.target.value }))} /></div>
             <div><label className="label">Số mẻ 1 (đánh giò)</label><input type="number" className="input" value={form.batch1Count} onChange={e => setForm(f => ({ ...f, batch1Count: Number(e.target.value) }))} /></div>
             <div><label className="label">Số mẻ 2 (trộn + nướng)</label><input type="number" className="input" value={form.batch2Count} onChange={e => setForm(f => ({ ...f, batch2Count: Number(e.target.value) }))} /></div>
           </div>
@@ -276,7 +342,9 @@ export default function ProductionDaysPage() {
                 <thead><tr><th>Loại</th><th className="text-right">Kho Xưởng (đầu)</th><th className="w-32">Ra thành phẩm</th><th className="w-32">Về Cát Linh</th><th className="text-right">Tồn cuối</th></tr></thead>
                 <tbody>
                   {outputProducts.map(p => {
-                    const openQ = invQty(state.factoryInventory, p.id);
+                    const openQ = editDay
+                      ? (editDay.factoryStockOpen?.find(x => x.productId === p.id)?.qtyKg || 0)
+                      : invQty(state.factoryInventory, p.id);
                     const out = form.outputs[p.id] || 0;
                     const away = form.transfersOut[p.id] || 0;
                     return (
@@ -300,7 +368,9 @@ export default function ProductionDaysPage() {
                 </tfoot>
               </table>
             </div>
-            <div className="text-xs text-gray-500 mt-1">Về Cát Linh &gt; 0 sẽ tạo phiếu chuyển kho (chờ Kho Cát Linh xác nhận nhận hàng).</div>
+            <div className="text-xs text-gray-500 mt-1">{editDay
+              ? "Sửa Về Cát Linh sẽ chỉnh phiếu chuyển của ngày này. Giảm dưới số Cát Linh đã nhận thì trừ lại tồn Cát Linh (cần còn đủ hàng)."
+              : "Về Cát Linh > 0 sẽ tạo phiếu chuyển kho (chờ Kho Cát Linh xác nhận nhận hàng)."}</div>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-3">

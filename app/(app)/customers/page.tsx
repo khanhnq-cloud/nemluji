@@ -8,7 +8,7 @@ import { StatusBadge } from "@/components/Badge";
 import { useStore } from "@/lib/store";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/permissions";
-import { CUSTOMER_GROUP_LABEL, B2B_GROUPS, COMPANY_ASSIGNEE, assigneeName, formatDate, formatMoney, nextSequentialCode, monthISO, newId } from "@/lib/utils";
+import { CUSTOMER_GROUP_LABEL, B2B_GROUPS, COMPANY_ASSIGNEE, assigneeName, formatDate, formatMoney, nextSequentialCode, monthISO, newId, newestFirst } from "@/lib/utils";
 import { isBranchDue } from "@/lib/forecast";
 import { confirmNewCustomer } from "@/lib/customers";
 import { REGIONS, SOURCES } from "@/lib/mock-data";
@@ -47,13 +47,14 @@ export default function CustomersPage() {
     return map;
   }, [state.orders, month]);
 
-  const list = useMemo(() => state.customers.filter(c => {
+  // Khách mới tạo (mã lớn hơn) lên đầu
+  const list = useMemo(() => newestFirst(state.customers.filter(c => {
     if (isSale && c.assignedSaleId !== user?.id) return false;
     if (q && !`${c.fullName} ${c.customerCode}`.toLowerCase().includes(q.toLowerCase())) return false;
     if (fGroup && c.customerGroup !== fGroup) return false;
     if (fRegion && c.region !== fRegion) return false;
     return true;
-  }), [state.customers, isSale, user, q, fGroup, fRegion]);
+  }), () => "", c => c.customerCode), [state.customers, isSale, user, q, fGroup, fRegion]);
 
   const toggle = (id: string) => setExpanded(s => {
     const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n;

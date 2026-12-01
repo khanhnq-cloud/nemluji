@@ -99,6 +99,14 @@ export function nextSequentialCode(prefix: string, existingCodes: (string | unde
   return useYear ? `${prefix}-${year}-${seq}` : `${prefix}-${seq}`;
 }
 
+// Sắp mặc định cho bảng chứng từ: ngày mới nhất lên đầu, cùng ngày thì mã lớn hơn (tạo sau) lên trước.
+// Dữ liệu tải từ máy chủ theo thứ tự thêm vào (cũ → mới) nên bảng nào cũng phải tự sắp.
+export function newestFirst<T>(rows: readonly T[], dateOf: (row: T) => string | undefined, codeOf?: (row: T) => string | undefined): T[] {
+  return [...rows].sort((a, b) =>
+    (dateOf(b) || "").localeCompare(dateOf(a) || "") ||
+    (codeOf ? (codeOf(b) || "").localeCompare(codeOf(a) || "", "vi", { numeric: true }) : 0));
+}
+
 export function newId() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }

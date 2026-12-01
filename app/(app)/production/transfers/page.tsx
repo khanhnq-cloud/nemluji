@@ -7,7 +7,7 @@ import { TransferBadge } from "@/components/Badge";
 import { useStore } from "@/lib/store";
 import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/permissions";
-import { formatDate, formatKg, nextSequentialCode, newId, todayISO } from "@/lib/utils";
+import { formatDate, formatKg, nextSequentialCode, newId, newestFirst, todayISO } from "@/lib/utils";
 import { adjustInventory, invQty } from "@/lib/inventory";
 import { Plus, PackageCheck } from "lucide-react";
 import type { StockTransfer, TransferDirection } from "@/types";
@@ -150,7 +150,7 @@ export default function TransfersPage() {
         <table className="table-base">
           <thead><tr><th>Mã</th><th>Ngày</th><th>Chiều</th><th>Sản phẩm</th><th className="text-right">SL (kg)</th><th>Trạng thái</th><th>Người nhận</th><th></th></tr></thead>
           <tbody>
-            {state.transfers.map(t => {
+            {newestFirst(state.transfers, t => t.transferDate, t => t.transferCode).map(t => {
               const p = state.products.find(x => x.id === t.productId);
               const receiver = state.profiles.find(x => x.id === t.receivedBy);
               const dir = t.direction || "factory_to_cl";

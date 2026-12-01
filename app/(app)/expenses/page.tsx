@@ -63,10 +63,11 @@ export default function ExpensesPage() {
   }, [state.expenses, from, to, type, search]);
 
   const todayExpenses = useMemo(
-    () => state.expenses.filter(expense => expense.date === todayISO()),
+    () => state.expenses.filter(expense => expense.status !== "cancelled" && expense.date === todayISO()),
     [state.expenses],
   );
-  const filteredTotal = rows.reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+  // Phiếu đã huỷ vẫn hiện trong bảng (giữ chứng từ) nhưng không cộng vào tổng
+  const filteredTotal = rows.filter(expense => expense.status !== "cancelled").reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
 
   const openCreate = () => {
     setForm(emptyForm());
@@ -169,8 +170,8 @@ export default function ExpensesPage() {
           </thead>
           <tbody>
             {rows.map(expense => (
-              <tr key={expense.id}>
-                <td className="font-medium whitespace-nowrap">{expense.code}</td>
+              <tr key={expense.id} className={expense.status === "cancelled" ? "opacity-50 line-through" : ""} title={expense.status === "cancelled" ? `Đã huỷ${expense.cancelReason ? ": " + expense.cancelReason : ""}` : undefined}>
+                <td className="font-medium whitespace-nowrap">{expense.code}{expense.status === "cancelled" && <span className="ml-1 text-xs no-underline">(huỷ)</span>}</td>
                 <td className="whitespace-nowrap">{formatDate(expense.date)}</td>
                 <td>{EXPENSE_TYPE_LABEL[expense.type] || expense.type}</td>
                 <td>{expense.payee || "—"}</td>

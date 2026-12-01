@@ -11,7 +11,7 @@ import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { adjustInventory, invQty, totalQty } from "@/lib/inventory";
 import { cancelStockPurchase, canCancelStockPurchase, createStockPurchase, purchasableProducts } from "@/lib/purchase-actions";
-import { EXPENSE_PAYMENT_METHOD_LABEL, formatDate, formatKg, formatMoney, formatNumber, monthISO, todayISO } from "@/lib/utils";
+import { EXPENSE_PAYMENT_METHOD_LABEL, formatDate, formatKg, formatMoney, formatNumber, monthISO, newestFirst, todayISO } from "@/lib/utils";
 import type { ExpensePaymentMethod, StockPurchase } from "@/types";
 
 type PurchaseForm = {
@@ -162,7 +162,7 @@ export default function WarehouseHnPage() {
         <table className="table-base">
           <thead><tr><th>Mã</th><th>Ngày</th><th>Sản phẩm</th><th className="text-right">SL (kg)</th><th>Trạng thái</th></tr></thead>
           <tbody>
-            {state.transfers.map(t => (
+            {newestFirst(state.transfers, t => t.transferDate, t => t.transferCode).map(t => (
               <tr key={t.id}>
                 <td className="font-medium">{t.transferCode}</td>
                 <td>{formatDate(t.transferDate)}</td>
@@ -188,7 +188,7 @@ export default function WarehouseHnPage() {
             <th>Nhà cung cấp</th><th>Người nhập</th><th>Trạng thái</th>{canPurchase && <th></th>}
           </tr></thead>
           <tbody>
-            {state.stockPurchases.map(p => {
+            {newestFirst(state.stockPurchases, p => p.purchaseDate, p => p.code).map(p => {
               const prod = state.products.find(x => x.id === p.productId);
               return (
                 <tr key={p.id} className={p.status === "cancelled" ? "opacity-50" : ""}>

@@ -7,7 +7,7 @@ import { useAuth } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { invQty } from "@/lib/inventory";
 import { createMck, destroyFromCl, revacuumCl, destroyMck, recoverMckToFactory, mckRemaining, mckSourceOf } from "@/lib/mck-actions";
-import { formatDate, formatKg, formatMoney, todayISO } from "@/lib/utils";
+import { formatDate, formatKg, formatMoney, newestFirst, todayISO } from "@/lib/utils";
 import { Filter, RotateCcw, Trash2, Truck } from "lucide-react";
 import type { MckLog } from "@/types";
 
@@ -38,7 +38,7 @@ export default function MckModal({ open, onClose }: { open: boolean; onClose: ()
   const [aReason, setAReason] = useState("");
   const [aShip, setAShip] = useState(0);
 
-  const pending = state.mckLogs.filter(m => mckRemaining(m) > 0.001);
+  const pending = newestFirst(state.mckLogs.filter(m => mckRemaining(m) > 0.001), m => m.logDate, m => m.code);
   const pendingMck = pending.filter(m => mckSourceOf(m) === "mck");
   const pendingReturn = pending.filter(m => mckSourceOf(m) === "return");
   const totalOf = (rows: MckLog[]) => rows.reduce((sum, m) => sum + mckRemaining(m), 0);
